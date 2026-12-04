@@ -7,6 +7,56 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.7.27] - 2026-11-24
+
+### Added
+- Add continuous scrolling and ScrollSnap-based stitching and recovery for long screenshots (87429f5, b34e5dd)
+
+### Fixed
+- Fix automatic scrolling stutter, premature stops, page-bottom overscroll, and frame sampling pauses (8baf123, fc35f1d)
+- Restore keyboard response after completing a scrolling screenshot (650f740)
+
+### Changed
+- Update the long screenshot toolbar icon (b8b43c4)
+- Document the scroll matcher and ScrollSnap source (62f637d)
+
+## [1.7.26] - 2026-11-23
+
+### Added
+- Add configurable custom HTTP image hosting (b40450e)
+- Add adjustable Spotlight background brightness (fe8d2c1)
+
+### Fixed
+- Detect system app panels and protect popup captures (4d3f990)
+- End the Command double-tap shortcut after switching apps (6b39340)
+- Keep scrolling screenshots stitching past videos (4911502)
+- Preserve the original-quality clipboard PNG in history (348d9f9)
+- Restore source-app focus without raising its other windows (1fafcdc)
+
+### Changed
+- Localize the automatic translation language (bc8588d)
+- Stop tracking generated promotional assets under `output/` (79e988f)
+
+## [1.7.25] - 2026-11-09
+
+### Changed
+- Resolve SwiftPM product paths when assembling release bundles (bf574bb)
+
+## [1.7.24] - 2026-11-09
+
+### Added
+- Add a "Show Copy Confirmation" setting to disable the copy toast (defaults on; error toasts unaffected) (#221, bd62a0f)
+- Add marquee selection for annotations (44e776b)
+
+### Fixed
+- Capture scrolling screenshots at region-capture resolution (7ca0723)
+- Keep launcher panels visible in capture snapshots (ff08d19)
+- Fix blank translations from compatible API responses (3696064)
+- Preserve favorites when editing history text (26bd2b6)
+
+### Changed
+- Use the selected macOS SDK when building the app (422987e)
+
 ## [1.7.23] - 2026-10-30
 
 ### Fixed

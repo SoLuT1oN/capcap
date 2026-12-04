@@ -1,6 +1,6 @@
 import Foundation
 
-enum TranslationError: LocalizedError {
+enum TranslationServiceError: LocalizedError {
     case missingAPIKey
     case badEndpoint
     case http(Int, String)
@@ -29,8 +29,8 @@ enum TranslationError: LocalizedError {
 /// DeepLX return a single JSON payload that is yielded as one chunk.
 enum TranslationService {
 
-    /// Yields translated text deltas as they arrive. Cancelling the consuming
-    /// task cancels the underlying network request.
+    /// Streams deltas for the caller's target. Cancelling the consuming task
+    /// cancels the underlying request.
     static func stream(
         text: String,
         target: TranslationLanguage,
@@ -38,15 +38,10 @@ enum TranslationService {
         config: TranslationConfig,
         appleProvider: AppleTranslationSessionProviding? = nil
     ) -> AsyncThrowingStream<String, Error> {
-        let resolvedTarget = TranslationDirectionResolver.target(
-            for: text,
-            preferredTarget: target
-        )
-
         if kind.isAppleTranslation {
             return streamAppleTranslation(
                 text: text,
-                target: resolvedTarget,
+                target: target,
                 provider: appleProvider
             )
         }
@@ -54,7 +49,7 @@ enum TranslationService {
         if kind.isDirectTranslationAPI {
             return streamDirectTranslation(
                 text: text,
-                target: resolvedTarget,
+                target: target,
                 kind: kind,
                 config: config
             )
@@ -62,7 +57,7 @@ enum TranslationService {
 
         return streamChat(
             text: text,
-            system: systemPrompt(for: resolvedTarget),
+            system: systemPrompt(for: target),
             kind: kind,
             config: config
         )
@@ -75,7 +70,7 @@ enum TranslationService {
     ) -> AsyncThrowingStream<String, Error> {
         AsyncThrowingStream { continuation in
             guard let provider else {
-                continuation.finish(throwing: TranslationError.appleTranslationUnavailable)
+                continuation.finish(throwing: TranslationServiceError.appleTranslationUnavailable)
                 return
             }
 
@@ -133,7 +128,7 @@ enum TranslationService {
         case .deeplx:
             return try await DeepLXTranslationProvider.translate(text: text, target: target, config: config)
         case .apple, .openai, .deepseek, .custom, .claude:
-            throw TranslationError.badResponse
+            throw TranslationServiceError.badResponse
         }
     }
 
@@ -144,10 +139,12 @@ enum TranslationService {
         config: TranslationConfig
     ) async -> Error? {
         do {
-            for try await _ in stream(text: "hello", target: .chinese, kind: kind, config: config) {
-                return nil   // first delta arrived — credentials work
+            for try await delta in stream(text: "hello", target: .chinese, kind: kind, config: config) {
+                if !delta.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    return nil   // translated text arrived — credentials work
+                }
             }
-            return nil       // finished without error
+            return TranslationServiceError.badResponse
         } catch {
             return error
         }
@@ -159,7 +156,7 @@ enum TranslationService {
         kind: TranslationProviderKind,
         config: TranslationConfig
     ) async throws -> DictionaryEntry {
-        guard !kind.isDirectTranslationAPI else { throw TranslationError.badResponse }
+        guard !kind.isDirectTranslationAPI else { throw TranslationServiceError.badResponse }
 
         var raw = ""
         let prompt = dictionaryUserPrompt(word: word)
@@ -227,7 +224,7 @@ enum TranslationService {
                     )
                     let (bytes, response) = try await URLSession.shared.bytes(for: request)
                     guard let http = response as? HTTPURLResponse else {
-                        throw TranslationError.badResponse
+                        throw TranslationServiceError.badResponse
                     }
                     guard (200..<300).contains(http.statusCode) else {
                         var body = ""
@@ -235,21 +232,44 @@ enum TranslationService {
                             body += line
                             if body.count > 600 { break }
                         }
-                        throw TranslationError.http(http.statusCode, body)
+                        throw TranslationServiceError.http(http.statusCode, body)
                     }
 
+                    var receivedEvent = false
+                    var receivedText = false
+                    var jsonResponse = ""
                     for try await line in bytes.lines {
                         try Task.checkCancellation()
-                        guard line.hasPrefix("data:") else { continue }
+                        guard line.hasPrefix("data:") else {
+                            // Some compatible endpoints ignore stream=true and
+                            // return a regular JSON completion, sometimes without
+                            // an application/json Content-Type header.
+                            if !receivedEvent && !kind.isClaude {
+                                jsonResponse += line + "\n"
+                            }
+                            continue
+                        }
+                        receivedEvent = true
+                        jsonResponse = ""
                         let payload = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
-                        if payload.isEmpty || payload == "[DONE]" { continue }
+                        if payload == "[DONE]" { break }
+                        if payload.isEmpty { continue }
                         guard let data = payload.data(using: .utf8) else { continue }
                         if let delta = kind.isClaude
                             ? parseClaudeDelta(data)
-                            : parseOpenAIDelta(data) {
+                            : parseOpenAIContent(data) {
+                            receivedText = receivedText || !delta.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                             continuation.yield(delta)
                         }
                     }
+                    if !receivedEvent, !kind.isClaude,
+                       let data = jsonResponse.data(using: .utf8),
+                       let text = parseOpenAIContent(data) {
+                        receivedText = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        continuation.yield(text)
+                    }
+                    try Task.checkCancellation()
+                    guard receivedText else { throw TranslationServiceError.badResponse }
                     continuation.finish()
                 } catch {
                     continuation.finish(throwing: error)
@@ -266,13 +286,13 @@ enum TranslationService {
         config: TranslationConfig
     ) throws -> URLRequest {
         let apiKey = config.apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !apiKey.isEmpty else { throw TranslationError.missingAPIKey }
+        guard !apiKey.isEmpty else { throw TranslationServiceError.missingAPIKey }
         let model = config.resolvedModel(for: kind)
 
         if kind.isClaude {
             guard let url = URL(string: config.resolvedEndpoint(for: kind)),
                   url.scheme != nil else {
-                throw TranslationError.badEndpoint
+                throw TranslationServiceError.badEndpoint
             }
 
             var request = URLRequest(url: url, timeoutInterval: 60)
@@ -315,11 +335,11 @@ enum TranslationService {
                     timeout: 60
                 )
             } catch OpenAICompatibleChatTransportError.missingAPIKey {
-                throw TranslationError.missingAPIKey
+                throw TranslationServiceError.missingAPIKey
             } catch OpenAICompatibleChatTransportError.invalidEndpoint {
-                throw TranslationError.badEndpoint
+                throw TranslationServiceError.badEndpoint
             } catch {
-                throw TranslationError.badResponse
+                throw TranslationServiceError.badResponse
             }
         }
     }
@@ -350,12 +370,14 @@ enum TranslationService {
 
     // MARK: - SSE parsing
 
-    /// OpenAI chunk: `{ "choices": [ { "delta": { "content": "…" } } ] }`
-    private static func parseOpenAIDelta(_ data: Data) -> String? {
+    /// OpenAI streaming chunks use delta.content; regular completions use
+    /// message.content. Compatible endpoints may return either response shape.
+    private static func parseOpenAIContent(_ data: Data) -> String? {
         guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let choices = json["choices"] as? [[String: Any]],
-              let delta = choices.first?["delta"] as? [String: Any],
-              let content = delta["content"] as? String,
+              let message = (choices.first?["delta"] as? [String: Any])
+                ?? (choices.first?["message"] as? [String: Any]),
+              let content = message["content"] as? String,
               !content.isEmpty else {
             return nil
         }

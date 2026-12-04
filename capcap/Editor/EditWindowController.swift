@@ -3,6 +3,23 @@ import Carbon
 import QuartzCore
 import UniformTypeIdentifiers
 
+struct ScrollCaptureKeyState {
+    private var modifiers: NSEvent.ModifierFlags
+
+    init(modifiers: NSEvent.ModifierFlags = []) {
+        self.modifiers = modifiers.intersection(.deviceIndependentFlagsMask)
+    }
+
+    mutating func isFinishKey(_ event: NSEvent) -> Bool {
+        if event.type == .keyDown { return true }
+        guard event.type == .flagsChanged else { return false }
+        let current = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        defer { modifiers = current }
+        // 启动快捷键的释放不能结束截图；新按下的修饰键仍属于“任意键”
+        return Int(event.keyCode) == kVK_CapsLock || !current.subtracting(modifiers).isEmpty
+    }
+}
+
 enum EditorToolbarPlacement {
     private static let edgeMargin: CGFloat = 8
 
@@ -210,6 +227,7 @@ class EditWindowController {
 
     // Scroll capture state
     private var scrollCapturer: ScrollCapturer?
+    private var scrollCaptureSessionID: UUID?
     private var isScrollCapturing = false
     private var isScrollCaptureFinalizing = false
     private var scrollCaptureControlWindow: ScrollCaptureControlWindow?
@@ -220,9 +238,7 @@ class EditWindowController {
     private var scrollCaptureHintWindow: ScrollCaptureHintWindow?
     private var autoScroller: AutoScroller?
     private var manualScrollCaptureTimer: DispatchSourceTimer?
-    /// Key monitor while capcap is deactivated for scroll capture, so any key
-    /// stops scrolling and moves on to crop mode.
-    private var scrollCaptureKeyMonitor: Any?
+    private var scrollCaptureKeyState = ScrollCaptureKeyState()
 
     // Crop mode state — shown between scroll capture and the editor so the
     // user can trim any content auto-scroll over-shot.
@@ -644,6 +660,9 @@ class EditWindowController {
             $0.setUndoEnabled(canUndo)
             $0.setRedoEnabled(canRedo)
         }
+        if let view = subToolbarView as? SpotlightSubToolbar, let canvasView {
+            view.slider.doubleValue = canvasView.spotlightBackgroundBrightness
+        }
     }
 
     private func updateCaptureActionAvailability() {
@@ -1006,6 +1025,8 @@ class EditWindowController {
             )
         case .mosaic:
             showMosaicSubToolbar()
+        case .spotlight:
+            showSpotlightSubToolbar()
         case .eraser:
             // The eraser has no sub-toolbar — drag over annotations to delete.
             break
@@ -1161,6 +1182,33 @@ class EditWindowController {
         styleFloatingHUD(view)
         hostSelectionView.addSubview(view)
         subToolbarView = view
+    }
+
+    private func showSpotlightSubToolbar() {
+        guard let hostSelectionView, let toolbarFrame = subToolbarAnchorFrame, let canvasView else { return }
+        let view = SpotlightSubToolbar(brightness: canvasView.spotlightBackgroundBrightness)
+        view.frame = subToolbarRect(
+            width: view.frame.width,
+            height: view.frame.height,
+            toolbarFrame: toolbarFrame,
+            in: hostSelectionView.bounds,
+            offset: isBeautifyActive ? 40 : 0
+        )
+        view.slider.target = self
+        view.slider.action = #selector(spotlightBrightnessChanged(_:))
+        view.slider.onEditingBegan = { [weak canvasView] in
+            canvasView?.beginSpotlightBrightnessAdjustment()
+        }
+        view.slider.onEditingEnded = { [weak canvasView] in
+            canvasView?.endSpotlightBrightnessAdjustment()
+        }
+        styleFloatingHUD(view)
+        hostSelectionView.addSubview(view)
+        subToolbarView = view
+    }
+
+    @objc private func spotlightBrightnessChanged(_ sender: HUDSlider) {
+        canvasView?.updateSpotlightBackgroundBrightness(sender.doubleValue)
     }
 
     private func showMosaicSubToolbar() {
@@ -1874,6 +1922,8 @@ class EditWindowController {
         }
 
         isScrollCapturing = true
+        scrollCaptureSessionID = UUID()
+        scrollCaptureKeyState = ScrollCaptureKeyState(modifiers: NSEvent.modifierFlags)
         activeTool = .none
         canvasView?.activeTool = .none
         toolbars.forEach { $0.updateSelection(tool: .none) }
@@ -1883,22 +1933,21 @@ class EditWindowController {
         toolbars.forEach { $0.setScrollCaptureActive(true) }
         hostSelectionView?.scrollCaptureActive = true
         updateEditorInteractionState()
-        // The first SCK capture runs synchronously on the main thread inside
-        // ScrollCapturer.init, blocking the run loop on a semaphore. Without
-        // forcing the view to redraw + commit here, the window backing store
-        // still shows the pre-scroll-capture chrome (green dashed border and
-        // corner handles), which would appear baked into the first frame and
-        // get carried into the stitched output.
+        // 在后台首帧开始前提交选区外观，避免旧边框进入捕获画面
         hostSelectionView?.display()
         CATransaction.flush()
 
-        // Show the persistent hint inside the selection *before* the capturer
-        // takes its first (synchronous) frame, then exclude its window from the
-        // capture so it never bleeds into the stitched long screenshot.
-        let hintText = mode == .automatic ? L10n.scrollCaptureHint : L10n.scrollCaptureManualHint
+        // 提示窗口始终排除在采集之外，收尾补帧也沿用同一排除列表
+        // 未授权全局按键监听时保留手动截图，提示改用原有绿色按钮结束
+        let manualHint = AutoScroller.isPermitted
+            ? L10n.scrollCaptureManualHint : L10n.scrollCaptureManualHintNoKeyboard
+        let hintText = mode == .automatic ? L10n.scrollCaptureHint : manualHint
         let hintWindow = ScrollCaptureHintWindow(text: hintText)
         hintWindow.present(in: selectionRect)
         scrollCaptureHintWindow = hintWindow
+        showScrollCaptureControl()
+        let previewWindow = ScrollPreviewWindow()
+        scrollPreviewWindow = previewWindow
 
         let capturer = ScrollCapturer(
             rect: captureRect,
@@ -1906,77 +1955,90 @@ class EditWindowController {
             // Exclude the entire selection overlay, not just the hint. Its
             // dimming cutout can leave antialiased pixels at capture edges,
             // which become horizontal bands when frame bottoms are stitched.
-            // This also protects the final asynchronous capture after the
-            // selection view has returned to its ordinary drawing state.
             excludingWindowNumbers: Self.scrollCaptureExcludedWindowNumbers(
                 selectionWindow: hostSelectionView?.window,
-                hintWindow: hintWindow
+                hintWindow: hintWindow,
+                controlWindow: scrollCaptureControlWindow,
+                previewWindow: previewWindow
             )
         )
-        capturer.onPreviewUpdated = { [weak self] image in
-            self?.updateScrollPreview(image)
+        capturer.onPreviewUpdated = { [weak self, weak capturer] image in
+            guard let self, self.scrollCapturer === capturer else { return }
+            self.updateScrollPreview(image)
         }
         scrollCapturer = capturer
-        installScrollCaptureKeyMonitor()
-        showScrollCaptureControl()
         toolbars.forEach { $0.isHidden = true }
         // The overlay stays click-through so scroll input reaches the page
         // underneath. Automatic mode drops the user's input through
         // AutoScroller's event tap; manual mode intentionally lets it pass.
         hostSelectionView?.window?.ignoresMouseEvents = true
         NSApp.deactivate()
-        switch mode {
-        case .automatic:
-            startAutoScroll(capturer: capturer)
-        case .manual:
-            startManualScrollCapture(capturer: capturer)
+        capturer.start { [weak self, weak capturer] started in
+            guard let self, let capturer, self.isScrollCapturing,
+                  self.scrollCapturer === capturer else { return }
+            guard started else {
+                self.stopScrollCapture()
+                return
+            }
+            switch mode {
+            case .automatic:
+                self.startAutoScroll(capturer: capturer)
+            case .manual:
+                self.startManualScrollCapture(capturer: capturer)
+            }
         }
+    }
+
+    func handleScrollCaptureKeyEvent(_ event: NSEvent) -> Bool {
+        guard isScrollCaptureBusy, scrollCaptureKeyState.isFinishKey(event) else { return false }
+        if isScrollCapturing { stopScrollCapture() }
+        // 收尾期间继续消费按键，避免同一次按键触发取消整个选区或直接保存
+        return true
     }
 
     static func scrollCaptureExcludedWindowNumbers(
         selectionWindow: NSWindow?,
-        hintWindow: NSWindow
+        hintWindow: NSWindow,
+        controlWindow: NSWindow?,
+        previewWindow: NSWindow
     ) -> [CGWindowID] {
-        [selectionWindow, hintWindow].compactMap { window in
+        [selectionWindow, hintWindow, controlWindow, previewWindow].compactMap { window in
             guard let window, window.windowNumber > 0 else { return nil }
             return CGWindowID(window.windowNumber)
         }
     }
 
-    /// Runs constant-speed automatic scrolling over the capture region. The
-    /// cursor is left unconstrained so the user can reach the stop button;
-    /// the synthetic scroll events are aimed at the region by event location.
+    /// 连续小步滚动与后台抓帧独立运行，停止按钮仍可由鼠标直接访问
     private func startAutoScroll(capturer: ScrollCapturer) {
-        // Scroll ~15% of the capture height per step. Smaller steps give
-        // ~85% inter-frame overlap, which keeps the Vision-based
-        // translational image registration well inside its reliable range
-        // even on pages with repetitive content or imperfectly-detected
-        // sticky elements. Larger steps caused visible content skips in
-        // testing.
-        let stepPoints = max(60, min(180, selectionRect.height * 0.15))
+        // 每秒移动约六成视口，同时保留慢机的未确认位移上限
+        let speed = max(80, min(480, selectionRect.height * 0.6))
         let center = CGPoint(x: captureRect.midX, y: captureRect.midY)
 
         let scroller = AutoScroller(
             centerPoint: center,
             blockingRect: captureRect,
-            stepPixels: Int(stepPoints),
-            onKeyPressed: { [weak self] in
-                guard let self, self.isScrollCapturing else { return }
+            speedPointsPerSecond: speed,
+            onKeyPressed: { [weak self, weak capturer] in
+                guard let self, let capturer, self.isScrollCapturing,
+                      self.scrollCapturer === capturer else { return }
                 self.stopScrollCapture()
             }
         )
         autoScroller = scroller
         scroller.start(
             captureStep: {
-                switch capturer.captureSynchronously(expectedShiftPoints: stepPoints) {
+                switch capturer.captureSynchronously(waitForStability: false) {
                 case .appended: return .progressed
+                case .revisited: return .revisited
                 case .noNewContent: return .stalled
+                case .retry: return .retry
                 case .atFrameLimit: return .finished
                 }
             },
-            onFinished: { [weak self] in
+            onFinished: { [weak self, weak capturer] reason in
                 guard let self, self.isScrollCapturing else { return }
-                self.stopScrollCapture()
+                guard self.scrollCapturer === capturer else { return }
+                self.stopScrollCapture(incomplete: reason == .failed)
             }
         )
     }
@@ -1990,8 +2052,15 @@ class EditWindowController {
         )
         manualScrollCaptureTimer = timer
         timer.schedule(deadline: .now() + 0.25, repeating: 0.25, leeway: .milliseconds(80))
-        timer.setEventHandler { [weak capturer] in
-            _ = capturer?.captureSynchronously(expectedShiftPoints: 0)
+        timer.setEventHandler { [weak self, weak capturer] in
+            guard let capturer else { return }
+            // 手动滚动直接采样，不等待逐像素静止，降低快速滚动漏帧概率
+            if capturer.captureSynchronously(waitForStability: false) == .atFrameLimit {
+                DispatchQueue.main.async { [weak self, weak capturer] in
+                    guard let self, self.scrollCapturer === capturer, self.isScrollCapturing else { return }
+                    self.stopScrollCapture()
+                }
+            }
         }
         timer.resume()
     }
@@ -2002,14 +2071,13 @@ class EditWindowController {
         manualScrollCaptureTimer = nil
     }
 
-    private func stopScrollCapture() {
+    private func stopScrollCapture(incomplete: Bool = false) {
         guard isScrollCapturing else { return }
         isScrollCapturing = false
         isScrollCaptureFinalizing = true
         autoScroller?.stop()
         autoScroller = nil
         stopManualScrollCapture()
-        removeScrollCaptureKeyMonitor()
         let finishingCapturer = scrollCapturer
         finishingCapturer?.onPreviewUpdated = nil
         scrollCapturer = nil
@@ -2020,43 +2088,52 @@ class EditWindowController {
         scrollCaptureHintWindow?.dismiss()
         scrollCaptureHintWindow = nil
         hostSelectionView?.window?.ignoresMouseEvents = false
-        hostSelectionView?.scrollCaptureActive = false
-        hostSelectionView?.needsDisplay = true
-        toolbars.forEach { $0.setScrollCaptureActive(false) }
-        updateEditorInteractionState()
-        updateCaptureActionAvailability()
 
         guard let finishingCapturer else {
             finishScrollCapture(stitchedImage: nil)
             return
         }
-        finishingCapturer.stopAndStitch { [weak self] stitchedImage in
-            self?.finishScrollCapture(stitchedImage: stitchedImage)
+        let sessionID = scrollCaptureSessionID
+        finishingCapturer.stopAndStitch { [weak self] result in
+            guard let self, self.scrollCaptureSessionID == sessionID else { return }
+            self.finishScrollCapture(stitchedImage: result.image, isIncomplete: result.isIncomplete || incomplete)
+            if result.image != nil, result.reachedFrameLimit {
+                ToastWindow.show(message: L10n.scrollCaptureLimitReached, on: self.screen, duration: 5)
+            } else if result.image != nil, result.isIncomplete || incomplete {
+                ToastWindow.show(message: L10n.scrollCaptureIncomplete, on: self.screen, duration: 5)
+            }
         }
     }
 
-    private func finishScrollCapture(stitchedImage: NSImage?) {
+    private func finishScrollCapture(stitchedImage: NSImage?, isIncomplete: Bool = false) {
         guard isScrollCaptureFinalizing else { return }
         isScrollCaptureFinalizing = false
+        scrollCaptureSessionID = nil
+        hostSelectionView?.scrollCaptureActive = false
+        hostSelectionView?.needsDisplay = true
+        toolbars.forEach { $0.setScrollCaptureActive(false) }
+        defer {
+            updateEditorInteractionState()
+            updateCaptureActionAvailability()
+        }
 
         guard let stitchedImage else {
             toolbars.forEach { $0.isHidden = false }
-            updateEditorInteractionState()
-            updateCaptureActionAvailability()
             bringEditorToFront()
+            ToastWindow.show(message: L10n.scrollCaptureFailed, on: screen)
             return
         }
 
         // Auto-scroll often over-shoots the end of a page, so route the
         // stitched result through crop mode before handing it to the editor.
-        enterCropMode(with: stitchedImage)
+        enterCropMode(with: stitchedImage, isIncomplete: isIncomplete)
     }
 
     // MARK: - Crop Mode
 
     /// Shows the stitched long screenshot scaled to fit, with a top/bottom
     /// crop overlay. The editor stays hidden underneath until confirmed.
-    private func enterCropMode(with image: NSImage) {
+    private func enterCropMode(with image: NSImage, isIncomplete: Bool) {
         guard let hostSelectionView else {
             // Defensive: no host view means the editor was already torn down.
             finishCropFallback(with: image)
@@ -2077,7 +2154,8 @@ class EditWindowController {
 
         showCropControl()
         bringEditorToFront()
-        ToastWindow.show(message: L10n.cropLongScreenshotHint, on: screen)
+        let hint = isIncomplete ? L10n.scrollCaptureIncomplete : L10n.cropLongScreenshotHint
+        ToastWindow.show(message: hint, on: screen)
     }
 
     /// Skips crop mode and drops the image straight into the editor — only
@@ -2764,6 +2842,7 @@ class EditWindowController {
 
         guard !isScrollCaptureBusy,
               !isCropping,
+              event.modifierFlags.intersection([.command, .shift]).isEmpty,
               hostSelectionView.selectionLocked,
               hostSelectionView.selectionInteractionEnabled,
               event.window === hostSelectionView.window
@@ -2856,6 +2935,10 @@ class EditWindowController {
 
     func nudgeSelectedAnnotationFromKeyboard(for event: NSEvent) -> Bool {
         guard !isScrollCaptureBusy, !isCropping else { return false }
+        if let view = subToolbarView as? SpotlightSubToolbar,
+           event.window?.firstResponder === view.slider {
+            return false
+        }
         return canvasView?.nudgeSelectedAnnotationFromKeyboard(for: event) ?? false
     }
 
@@ -2874,7 +2957,10 @@ class EditWindowController {
         case .shapeFill:
             return toggleShapeFillFromKeyboard()
         case .toolbar(let item):
-            return performToolbarItem(item, togglesSelectedTool: false)
+            // Holding a tool key selects it once rather than repeatedly
+            // toggling it as macOS generates key-repeat events.
+            if event.isARepeat, item.editTool != nil { return true }
+            return performToolbarItem(item, togglesSelectedTool: true)
         }
         return true
     }
@@ -2926,10 +3012,11 @@ class EditWindowController {
         cancelActiveColorSampler()
         isScrollCapturing = false
         isScrollCaptureFinalizing = false
+        scrollCaptureSessionID = nil
         autoScroller?.stop()
         autoScroller = nil
         stopManualScrollCapture()
-        removeScrollCaptureKeyMonitor()
+        scrollCapturer?.onPreviewUpdated = nil
         scrollCapturer = nil
         isCropping = false
         scrollCropView?.removeFromSuperview()
@@ -3129,29 +3216,8 @@ class EditWindowController {
         return windowBaseImage ?? WindowEffects.roundedCorners(image)
     }
 
-    /// While scroll capture runs capcap is deactivated, so a local key monitor
-    /// would not fire. In automatic mode the event tap in `AutoScroller` is
-    /// the primary path; this global monitor also covers manual mode.
-    private func installScrollCaptureKeyMonitor() {
-        removeScrollCaptureKeyMonitor()
-        scrollCaptureKeyMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] _ in
-            guard let self, self.isScrollCapturing else { return }
-            self.stopScrollCapture()
-        }
-    }
-
-    private func removeScrollCaptureKeyMonitor() {
-        if let scrollCaptureKeyMonitor {
-            NSEvent.removeMonitor(scrollCaptureKeyMonitor)
-            self.scrollCaptureKeyMonitor = nil
-        }
-    }
-
     private func updateScrollPreview(_ image: NSImage) {
         guard isScrollCapturing else { return }
-        if scrollPreviewWindow == nil {
-            scrollPreviewWindow = ScrollPreviewWindow()
-        }
         scrollPreviewWindow?.updatePreview(image, anchorRect: selectionRect)
     }
 
@@ -3304,9 +3370,9 @@ final class EditorScrollView: NSScrollView {
     weak var editorCanvasView: EditCanvasView?
     /// When `true`, every viewport click is captured (drawing tools, long
     /// screenshot preview, beautify chrome). When `false` the scroll view
-    /// only forwards clicks that the canvas itself claimed, so empty
-    /// viewport clicks fall through to the SelectionView underneath where
-    /// its resize handles live.
+    /// only forwards clicks claimed by the canvas (including empty space
+    /// for marquee selection), leaving the surrounding viewport available
+    /// to SelectionView and its resize handles.
     var isInteractionEnabled = false
 
     override func hitTest(_ point: NSPoint) -> NSView? {
@@ -3848,9 +3914,10 @@ private final class ScrollCaptureControlView: NSView {
     private func setup() {
         let button = ToolButton(
             frame: bounds.insetBy(dx: 6, dy: 6),
-            symbolName: "arrow.up.and.down.text.horizontal",
+            symbolName: ToolbarItemID.scrollCapture.symbolName,
             normalColor: .labelColor,
-            selectedColor: accentGreen
+            selectedColor: accentGreen,
+            iconImage: ToolbarItemID.scrollCapture.iconImage(pointSize: 14)
         )
         button.isSelected = true
         button.target = self
@@ -4770,6 +4837,42 @@ private class ColorSizeSubToolbar: NSView {
     }
 }
 
+private final class SpotlightSubToolbar: NSView {
+    let slider: HUDSlider
+
+    init(brightness: Double) {
+        let title = L10n.spotlightBackgroundBrightness
+        let label = NSTextField(labelWithString: title)
+        label.font = .systemFont(ofSize: 12)
+        label.textColor = .secondaryLabelColor
+        label.sizeToFit()
+        label.frame.origin = NSPoint(x: 12, y: floor((36 - label.frame.height) / 2))
+
+        slider = HUDSlider(
+            frame: NSRect(x: label.frame.maxX + 10, y: 6, width: 150, height: HUDSlider.preferredHeight),
+            value: brightness, minValue: 0, maxValue: 100, target: nil, action: nil
+        )
+        slider.isContinuous = true
+        slider.valueSuffix = "%"
+        slider.toolTip = title
+        slider.setAccessibilityRole(.slider)
+        slider.setAccessibilityLabel(title)
+        slider.setAccessibilityValue(brightness)
+        super.init(frame: NSRect(x: 0, y: 0, width: slider.frame.maxX + 12, height: 36))
+        addSubview(label)
+        addSubview(slider)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        AdaptiveChrome.toolbarBackground.setFill()
+        NSBezierPath(roundedRect: bounds.insetBy(dx: 2, dy: 2), xRadius: 8, yRadius: 8).fill()
+    }
+}
+
 // MARK: - Mosaic Sub-toolbar
 
 private class MosaicSubToolbar: NSView {
@@ -5553,6 +5656,7 @@ private class ColorSwatchView: NSView {
 final class HUDSlider: NSControl {
     var minValue: Double
     var maxValue: Double
+    var valueSuffix = ""
     var onEditingBegan: (() -> Void)?
     var onEditingEnded: (() -> Void)?
 
@@ -5752,6 +5856,7 @@ final class HUDSlider: NSControl {
 
     private func setValue(_ newValue: Double, notify: Bool) {
         value = min(max(newValue, minValue), maxValue)
+        setAccessibilityValue(value)
         needsDisplay = true
         if notify, let action {
             sendAction(action, to: target)
@@ -5840,7 +5945,7 @@ final class HUDSlider: NSControl {
     }
 
     private func displayText(for rawValue: Double) -> String {
-        "\(Int(rawValue.rounded()))"
+        "\(Int(rawValue.rounded()))\(valueSuffix)"
     }
 }
 

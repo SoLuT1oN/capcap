@@ -111,8 +111,10 @@ class OverlayWindowController {
     private var prefetchedWindow: DetectedWindow?
     private var windowPrefetchTask: Task<NSImage?, Never>?
     private var snapshotCaptureFinished = false
-    private var pendingMenuForegroundClaim = false
-    private var pendingMenuSnapshotDisplayIDs = Set<CGDirectDisplayID>()
+    private var pendingFocusSensitiveForegroundClaim = false
+    private var pendingFocusSensitiveSnapshotDisplayIDs = Set<CGDirectDisplayID>()
+    private var pendingFocusSensitiveWindowEnumeration = false
+    private var windowEnumerationDeadline: DispatchWorkItem?
     private var pendingSelection: PendingSelection?
     private let onComplete: (NSImage?) -> Void
     private let onRequestFocusReturn: (() -> Void)?
@@ -426,14 +428,17 @@ class OverlayWindowController {
         selectionViewsByDisplayID.removeAll()
         failedSnapshotDisplayIDs.removeAll()
         snapshotCaptureFinished = false
+        pendingFocusSensitiveWindowEnumeration = false
+        windowEnumerationDeadline?.cancel()
+        windowEnumerationDeadline = nil
         pendingSelection = nil
         firstFrameReported = false
 
         let targets = Self.snapshotTargets()
-        pendingMenuSnapshotDisplayIDs = shouldCaptureSnapshots
-            ? WindowDetector.displaysWithVisiblePopupMenus(in: targets)
+        pendingFocusSensitiveSnapshotDisplayIDs = shouldCaptureSnapshots
+            ? WindowDetector.displaysWithFocusSensitiveWindows(in: targets)
             : []
-        pendingMenuForegroundClaim = !pendingMenuSnapshotDisplayIDs.isEmpty
+        pendingFocusSensitiveForegroundClaim = !pendingFocusSensitiveSnapshotDisplayIDs.isEmpty
         expectedSnapshotDisplayIDs = Set(targets.map(\.displayID))
         firstFrameTargetDisplayID = Self.displayIDUnderPointer()
             ?? targets.first?.displayID
@@ -519,6 +524,19 @@ class OverlayWindowController {
 
         let snapshotLoader = windowSnapshotLoader
         let context = triggerContext
+        if pendingFocusSensitiveForegroundClaim {
+            // 瞬态面板可能在激活后消失，冻结像素和枚举窗口都完成后才能取焦点
+            pendingFocusSensitiveWindowEnumeration = true
+            let deadline = DispatchWorkItem { [weak self] in
+                guard let self, self.presentationGeneration == generation,
+                      !self.sessionEnded, self.pendingFocusSensitiveWindowEnumeration else { return }
+                self.pendingFocusSensitiveWindowEnumeration = false
+                self.windowEnumerationDeadline = nil
+                self.claimForegroundAfterFocusSensitiveSnapshotIfNeeded()
+            }
+            windowEnumerationDeadline = deadline
+            DispatchQueue.main.asyncAfter(deadline: .now() + snapshotTimeout, execute: deadline)
+        }
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let result = snapshotLoader(primaryScreenArea)
             context?.mark(.windowEnumerationReady)
@@ -536,6 +554,10 @@ class OverlayWindowController {
                 case .failure:
                     break
                 }
+                self.pendingFocusSensitiveWindowEnumeration = false
+                self.windowEnumerationDeadline?.cancel()
+                self.windowEnumerationDeadline = nil
+                self.claimForegroundAfterFocusSensitiveSnapshotIfNeeded()
             }
         }
     }
@@ -557,7 +579,7 @@ class OverlayWindowController {
                     pointSize: selectionView.bounds.size
                 )
             }
-            menuSnapshotResolved(displayID: displayID)
+            focusSensitiveSnapshotResolved(displayID: displayID)
             resumePendingSelectionIfReady(displayID: displayID)
             finishDeferredPresentationIfReady(
                 displayID: displayID,
@@ -568,7 +590,7 @@ class OverlayWindowController {
             if pendingSelection?.displayID == displayID {
                 finishSelectionCaptureFailure()
             }
-            menuSnapshotResolved(displayID: displayID)
+            focusSensitiveSnapshotResolved(displayID: displayID)
             finishDeferredPresentationIfReady(
                 displayID: displayID,
                 generation: generation
@@ -577,7 +599,7 @@ class OverlayWindowController {
             snapshotDeadline?.cancel()
             snapshotDeadline = nil
             snapshotCaptureFinished = true
-            pendingMenuSnapshotDisplayIDs.removeAll()
+            pendingFocusSensitiveSnapshotDisplayIDs.removeAll()
             if let pendingSelection {
                 resumePendingSelectionIfReady(displayID: pendingSelection.displayID)
             }
@@ -589,7 +611,7 @@ class OverlayWindowController {
                 generation: generation,
                 force: true
             )
-            claimForegroundAfterMenuSnapshotIfNeeded()
+            claimForegroundAfterFocusSensitiveSnapshotIfNeeded()
         }
     }
 
@@ -685,7 +707,7 @@ class OverlayWindowController {
             window.animationBehavior = .none
 
             let selectionView = SelectionView(frame: screen.frame)
-            selectionView.mayActivateAppForCursor = !pendingMenuForegroundClaim
+            selectionView.mayActivateAppForCursor = !pendingFocusSensitiveForegroundClaim
             selectionView.delegate = self
             selectionView.windowDetector = windowDetector
             selectionView.aspectRatio = usesAspectRatioSelection ? Self.persistedSelectionAspectRatio : nil
@@ -749,7 +771,9 @@ class OverlayWindowController {
             chipWindow?.show()
         }
 
-        escLocalMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+        escLocalMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .flagsChanged]) { [weak self] event in
+            if self?.editController?.handleScrollCaptureKeyEvent(event) == true { return nil }
+            guard event.type == .keyDown else { return event }
             if self?.editController?.handleWindowCaptureWaitKeyDown(event) == true { return nil }
             if self?.editController?.isTextEditing == true {
                 return event
@@ -812,7 +836,9 @@ class OverlayWindowController {
             self?.editController?.confirmFromKeyboard()
             return nil
         }
-        escGlobalMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
+        escGlobalMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.keyDown, .flagsChanged]) { [weak self] event in
+            if self?.editController?.handleScrollCaptureKeyEvent(event) == true { return }
+            guard event.type == .keyDown else { return }
             if self?.editController?.isTextEditing == true {
                 return
             }
@@ -852,7 +878,8 @@ class OverlayWindowController {
         if presetImage == nil, suspendedDraft == nil {
             NSCursor.crosshair.push()
             cursorWasPushed = true
-            if !pendingMenuForegroundClaim || pendingMenuSnapshotDisplayIDs.isEmpty {
+            if !pendingFocusSensitiveForegroundClaim
+                || (pendingFocusSensitiveSnapshotDisplayIDs.isEmpty && !pendingFocusSensitiveWindowEnumeration) {
                 claimSelectionForeground()
             }
         } else {
@@ -869,27 +896,28 @@ class OverlayWindowController {
         }
     }
 
-    private func claimForegroundAfterMenuSnapshotIfNeeded() {
-        guard pendingMenuForegroundClaim, pendingMenuSnapshotDisplayIDs.isEmpty,
+    private func claimForegroundAfterFocusSensitiveSnapshotIfNeeded() {
+        guard pendingFocusSensitiveForegroundClaim, pendingFocusSensitiveSnapshotDisplayIDs.isEmpty,
+              !pendingFocusSensitiveWindowEnumeration,
               !windows.isEmpty else { return }
-        pendingMenuForegroundClaim = false
+        pendingFocusSensitiveForegroundClaim = false
         guard !sessionEnded, editController == nil, pendingSelection == nil,
               cursorWasPushed, !cursorPopped else { return }
         claimSelectionForeground()
     }
 
-    private func menuSnapshotResolved(displayID: CGDirectDisplayID) {
-        guard pendingMenuSnapshotDisplayIDs.remove(displayID) != nil,
-              pendingMenuSnapshotDisplayIDs.isEmpty else { return }
+    private func focusSensitiveSnapshotResolved(displayID: CGDirectDisplayID) {
+        guard pendingFocusSensitiveSnapshotDisplayIDs.remove(displayID) != nil,
+              pendingFocusSensitiveSnapshotDisplayIDs.isEmpty else { return }
         if let pendingSelection {
             resumePendingSelectionIfReady(displayID: pendingSelection.displayID)
         }
-        claimForegroundAfterMenuSnapshotIfNeeded()
+        claimForegroundAfterFocusSensitiveSnapshotIfNeeded()
     }
 
     private func claimSelectionForeground() {
-        pendingMenuForegroundClaim = false
-        pendingMenuSnapshotDisplayIDs.removeAll()
+        pendingFocusSensitiveForegroundClaim = false
+        pendingFocusSensitiveSnapshotDisplayIDs.removeAll()
         activeSelectionViews.forEach { $0.mayActivateAppForCursor = true }
         claimSelectionKeyboardFocus()
         refreshSelectionCursor()
@@ -1300,6 +1328,8 @@ class OverlayWindowController {
         snapshotCancellation = nil
         snapshotDeadline?.cancel()
         snapshotDeadline = nil
+        windowEnumerationDeadline?.cancel()
+        windowEnumerationDeadline = nil
         windowCaptureTask?.cancel()
         windowCaptureTask = nil
         windowPrefetchTask?.cancel()
@@ -1343,8 +1373,9 @@ class OverlayWindowController {
         expectedSnapshotDisplayIDs.removeAll()
         failedSnapshotDisplayIDs.removeAll()
         snapshotCaptureFinished = false
-        pendingMenuForegroundClaim = false
-        pendingMenuSnapshotDisplayIDs.removeAll()
+        pendingFocusSensitiveForegroundClaim = false
+        pendingFocusSensitiveSnapshotDisplayIDs.removeAll()
+        pendingFocusSensitiveWindowEnumeration = false
         deferredPresentationBlocker = nil
         firstFrameTargetDisplayID = nil
         activeSelectionView = nil
@@ -1602,7 +1633,7 @@ extension OverlayWindowController: SelectionViewDelegate {
             return
         }
         if let snapshot = screenSnapshots[displayID],
-           pendingMenuSnapshotDisplayIDs.isEmpty {
+           pendingFocusSensitiveSnapshotDisplayIDs.isEmpty {
             completeInitialSelection(request, preSnapshot: snapshot)
             return
         }
@@ -1631,7 +1662,7 @@ extension OverlayWindowController: SelectionViewDelegate {
     }
 
     private func resumePendingSelectionIfReady(displayID: CGDirectDisplayID) {
-        guard pendingMenuSnapshotDisplayIDs.isEmpty else { return }
+        guard pendingFocusSensitiveSnapshotDisplayIDs.isEmpty else { return }
         guard let request = pendingSelection,
               request.displayID == displayID,
               let snapshot = screenSnapshots[displayID] else { return }

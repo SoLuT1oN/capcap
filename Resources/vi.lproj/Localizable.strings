@@ -14,6 +14,8 @@
 "launchAtLogin" = "Mở khi đăng nhập";
 "pinAcrossSpaces" = "Hiển thị ghim trên mọi màn hình nền";
 "pinAcrossSpacesHint" = "Ảnh ghim mới xuất hiện trên mọi màn hình nền và Space toàn màn hình";
+"showCopyToast" = "Hiện thông báo sao chép";
+"showCopyToastHint" = "Tắt để ẩn thông báo khi nội dung được sao chép vào bảng tạm";
 "historyCacheToggleLabel" = "Lưu ảnh chụp vào bộ nhớ";
 "historyCacheToggleHint" = "Lưu ảnh chụp gần đây, màu đã chọn và liên kết tải lên để sao chép lại nhanh từ bảng lịch sử";
 "clipboardTextCacheToggleLabel" = "Ghi lại văn bản và tệp bảng nhớ tạm";
@@ -214,6 +216,11 @@
 "cropLongScreenshotHint" = "Kéo cạnh trên/dưới để cắt — nhấn Enter hoặc bấm ✓";
 "scrollCaptureHint" = "Nhấn phím bất kỳ để kết thúc cuộn";
 "scrollCaptureManualHint" = "Cuộn thủ công, rồi nhấn phím bất kỳ hoặc bấm nút xanh để kết thúc";
+"scrollCaptureManualHintNoKeyboard" = "Cuộn thủ công, rồi bấm nút xanh để kết thúc";
+"scrollCaptureFailed" = "Không thể chụp vùng cuộn, vui lòng thử lại";
+"scrollCaptureIncomplete" = "Ảnh có thể thiếu một phần nội dung · Bạn có thể cắt phần đã chụp";
+"scrollCaptureLimitReached" = "Đã đạt giới hạn chụp, phần đã chụp được giữ lại";
+"scrollCaptureUnavailable" = "Không thể chụp vùng cuộn";
 "finderEditExitHint" = "Đang chỉnh sửa từ Finder. Nhấn X để thoát chỉnh sửa";
 "clipboardEditExitHint" = "Đang chỉnh sửa từ clipboard. Nhấn X để thoát chỉnh sửa";
 "pinEditExitHint" = "Đang sửa ảnh đã ghim. Nhấn X để thoát chỉnh sửa";
@@ -253,6 +260,7 @@
 "tipPen" = "Bút";
 "tipMarker" = "Bút đánh dấu";
 "tipSpotlight" = "Tiêu điểm";
+"spotlightBackgroundBrightness" = "Độ sáng nền";
 "tipMosaic" = "Làm mờ mosaic";
 "mosaicGranularity" = "Độ hạt mosaic";
 "mosaicBlur" = "Làm mờ";
@@ -487,12 +495,17 @@
 "uploadFieldPublicDomain" = "Tên miền công khai";
 "uploadFieldEndpointArea" = "Endpoint";
 "uploadFieldEndpointOptional" = "Endpoint tùy chọn";
+"uploadFieldCustomEndpoint" = "Endpoint tải lên";
+"uploadFieldCustomFileField" = "Tên trường tệp";
+"uploadFieldCustomHeadersOptional" = "Header tùy chọn";
+"uploadFieldCustomResponsePathOptional" = "Đường dẫn URL tùy chọn";
 "uploadFieldAccountId" = "ID tài khoản";
 "uploadTestImageFailed" = "Không thể tạo ảnh thử nghiệm";
 
 /* Upload — provider names */
 "providerTencentCOS" = "Tencent COS";
 "providerQiniuKodo" = "Qiniu Kodo";
+"providerCustomHTTP" = "Host HTTP tùy chỉnh";
 "providerAliyunOSS" = "Aliyun OSS";
 
 /* Upload — errors */
@@ -500,6 +513,10 @@
 "uploadErrInvalidConfigPrefix" = "Cấu hình không hợp lệ";
 "uploadErrNetworkPrefix" = "Lỗi mạng";
 "uploadErrServerPrefix" = "Tải lên thất bại mã %d";
+"uploadCustomInvalidEndpoint" = "Dùng endpoint HTTPS hoặc HTTP cục bộ";
+"uploadCustomInvalidFileField" = "Tên trường tệp chứa ký tự không hợp lệ";
+"uploadCustomInvalidHeader" = "Header phải có dạng Header: Value";
+"uploadCustomResponseURLMissing" = "Không tìm thấy URL ảnh hợp lệ trong phản hồi";
 "uploadErrUnexpectedResponsePrefix" = "Phản hồi không mong đợi";
 "missingField" = "Thiếu %@";
 
@@ -540,6 +557,7 @@
 "copyImageTextNoText" = "Không tìm thấy văn bản";
 "screenshotTranslationHeader" = "Bản dịch";
 "screenshotTranslationLanguageButton" = "Sang %@";
+"screenshotTranslationAutomatic" = "Tự động";
 "dictionaryEntryLabel" = "Mục từ";
 "dictionaryPhoneticLabel" = "Phát âm";
 "dictionaryPartOfSpeechLabel" = "Từ loại";

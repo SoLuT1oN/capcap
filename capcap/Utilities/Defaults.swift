@@ -104,6 +104,8 @@ enum L10n {
     static var launchAtLogin: String { s("launchAtLogin") }
     static var pinAcrossSpaces: String { s("pinAcrossSpaces") }
     static var pinAcrossSpacesHint: String { s("pinAcrossSpacesHint") }
+    static var showCopyToast: String { s("showCopyToast") }
+    static var showCopyToastHint: String { s("showCopyToastHint") }
     static var historyCacheToggleLabel: String { s("historyCacheToggleLabel") }
     static var historyCacheToggleHint: String { s("historyCacheToggleHint") }
     static var clipboardTextCacheToggleLabel: String { s("clipboardTextCacheToggleLabel") }
@@ -380,6 +382,11 @@ enum L10n {
     static var cropLongScreenshotHint: String { s("cropLongScreenshotHint") }
     static var scrollCaptureHint: String { s("scrollCaptureHint") }
     static var scrollCaptureManualHint: String { s("scrollCaptureManualHint") }
+    static var scrollCaptureManualHintNoKeyboard: String { s("scrollCaptureManualHintNoKeyboard") }
+    static var scrollCaptureFailed: String { s("scrollCaptureFailed") }
+    static var scrollCaptureIncomplete: String { s("scrollCaptureIncomplete") }
+    static var scrollCaptureLimitReached: String { s("scrollCaptureLimitReached") }
+    static var scrollCaptureUnavailable: String { s("scrollCaptureUnavailable") }
     static var finderEditExitHint: String { s("finderEditExitHint") }
     static var clipboardEditExitHint: String { s("clipboardEditExitHint") }
     static var pinEditExitHint: String { s("pinEditExitHint") }
@@ -457,6 +464,7 @@ enum L10n {
     static var tipPen: String { s("tipPen") }
     static var tipMarker: String { s("tipMarker") }
     static var tipSpotlight: String { s("tipSpotlight") }
+    static var spotlightBackgroundBrightness: String { s("spotlightBackgroundBrightness") }
     static var tipMosaic: String { s("tipMosaic") }
     static var mosaicGranularity: String { s("mosaicGranularity") }
     static var mosaicBlur: String { s("mosaicBlur") }
@@ -728,6 +736,10 @@ enum L10n {
     static var uploadFieldEndpointArea: String { s("uploadFieldEndpointArea") }
     static var uploadFieldEndpointOptional: String { s("uploadFieldEndpointOptional") }
     static var uploadFieldAccountId: String { s("uploadFieldAccountId") }
+    static var uploadFieldCustomEndpoint: String { s("uploadFieldCustomEndpoint") }
+    static var uploadFieldCustomFileField: String { s("uploadFieldCustomFileField") }
+    static var uploadFieldCustomHeadersOptional: String { s("uploadFieldCustomHeadersOptional") }
+    static var uploadFieldCustomResponsePathOptional: String { s("uploadFieldCustomResponsePathOptional") }
     static var uploadTestImageFailed: String { s("uploadTestImageFailed") }
 
     // Upload — file dialog
@@ -760,6 +772,7 @@ enum L10n {
     static var providerTencentCOS: String { s("providerTencentCOS") }
     static var providerQiniuKodo: String { s("providerQiniuKodo") }
     static var providerAliyunOSS: String { s("providerAliyunOSS") }
+    static var providerCustomHTTP: String { s("providerCustomHTTP") }
 
     // Upload — errors
     static var uploadErrMissingConfig: String { s("uploadErrMissingConfig") }
@@ -769,6 +782,10 @@ enum L10n {
         String(format: s("uploadErrServerPrefix"), code)
     }
     static var uploadErrUnexpectedResponsePrefix: String { s("uploadErrUnexpectedResponsePrefix") }
+    static var uploadCustomInvalidEndpoint: String { s("uploadCustomInvalidEndpoint") }
+    static var uploadCustomInvalidFileField: String { s("uploadCustomInvalidFileField") }
+    static var uploadCustomInvalidHeader: String { s("uploadCustomInvalidHeader") }
+    static var uploadCustomResponseURLMissing: String { s("uploadCustomResponseURLMissing") }
     static func missingField(_ key: String) -> String {
         String(format: s("missingField"), key)
     }
@@ -839,6 +856,7 @@ enum L10n {
     static var copyImageTextCopied: String { s("copyImageTextCopied") }
     static var copyImageTextNoText: String { s("copyImageTextNoText") }
     static var screenshotTranslationHeader: String { s("screenshotTranslationHeader") }
+    static var screenshotTranslationAutomatic: String { s("screenshotTranslationAutomatic") }
     static func screenshotTranslationLanguageButton(_ language: String) -> String {
         String(format: s("screenshotTranslationLanguageButton"), language)
     }
@@ -2547,6 +2565,21 @@ struct Defaults {
         }
         set {
             defaults.set(newValue, forKey: "showMenuBar")
+        }
+    }
+
+    /// Whether the "copied to clipboard" toast is shown after a successful
+    /// image copy (screenshot confirmation, history, pin, and merge copies).
+    /// Error toasts are unaffected.
+    static var showCopyToast: Bool {
+        get {
+            if defaults.object(forKey: "showCopyToast") == nil {
+                return true
+            }
+            return defaults.bool(forKey: "showCopyToast")
+        }
+        set {
+            defaults.set(newValue, forKey: "showCopyToast")
         }
     }
 

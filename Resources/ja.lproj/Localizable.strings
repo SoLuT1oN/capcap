@@ -14,6 +14,8 @@
 "launchAtLogin" = "ログイン時に起動";
 "pinAcrossSpaces" = "ピン画像をすべてのデスクトップに表示";
 "pinAcrossSpacesHint" = "オンにすると新しいピン画像がすべてのデスクトップとフルスクリーン操作スペースに表示されます";
+"showCopyToast" = "コピー時に通知を表示";
+"showCopyToastHint" = "オフにするとクリップボードへコピーした際の通知を表示しません";
 "historyCacheToggleLabel" = "スクリーンショットをキャッシュ";
 "historyCacheToggleHint" = "最近のスクリーンショット、取得した色、アップロード結果を保存し、履歴パネルからすばやく再コピーできます";
 "clipboardTextCacheToggleLabel" = "クリップボードのテキストとファイルを記録";
@@ -214,6 +216,11 @@
 "cropLongScreenshotHint" = "上下の端をドラッグしてトリミング — Enter キーまたは ✓ をタップ";
 "scrollCaptureHint" = "任意のキーでスクロールを終了";
 "scrollCaptureManualHint" = "手動でスクロールし、任意のキーまたは緑のボタンで終了";
+"scrollCaptureManualHintNoKeyboard" = "手動でスクロールし、緑のボタンで終了";
+"scrollCaptureFailed" = "スクロール領域を撮影できませんでした、再試行してください";
+"scrollCaptureIncomplete" = "一部の内容が欠けている可能性があります。撮影できた範囲をトリミングできます";
+"scrollCaptureLimitReached" = "撮影上限に達しました、撮影済みの部分は保持されています";
+"scrollCaptureUnavailable" = "スクロール範囲を撮影できませんでした";
 "finderEditExitHint" = "Finder から編集中。X キーで編集を終了";
 "clipboardEditExitHint" = "クリップボードから編集中。X キーで編集を終了";
 "pinEditExitHint" = "ピン留め画像を編集中。X キーで編集を終了";
@@ -253,6 +260,7 @@
 "tipPen" = "ペン";
 "tipMarker" = "マーカー";
 "tipSpotlight" = "スポットライト";
+"spotlightBackgroundBrightness" = "背景の明るさ";
 "tipMosaic" = "モザイク";
 "mosaicGranularity" = "モザイク粒度";
 "mosaicBlur" = "ぼかし";
@@ -487,12 +495,17 @@
 "uploadFieldPublicDomain" = "公開ドメイン";
 "uploadFieldEndpointArea" = "エンドポイント";
 "uploadFieldEndpointOptional" = "任意のエンドポイント";
+"uploadFieldCustomEndpoint" = "アップロード先";
+"uploadFieldCustomFileField" = "ファイルフィールド名";
+"uploadFieldCustomHeadersOptional" = "ヘッダー（任意）";
+"uploadFieldCustomResponsePathOptional" = "URL パス（任意）";
 "uploadFieldAccountId" = "アカウント ID";
 "uploadTestImageFailed" = "テスト画像を生成できませんでした";
 
 /* Upload — provider names */
 "providerTencentCOS" = "Tencent COS";
 "providerQiniuKodo" = "Qiniu Kodo";
+"providerCustomHTTP" = "カスタム HTTP ホスト";
 "providerAliyunOSS" = "Aliyun OSS";
 
 /* Upload — errors */
@@ -500,6 +513,10 @@
 "uploadErrInvalidConfigPrefix" = "設定が無効です";
 "uploadErrNetworkPrefix" = "ネットワークエラー";
 "uploadErrServerPrefix" = "アップロードに失敗 コード %d";
+"uploadCustomInvalidEndpoint" = "HTTPS またはローカル HTTP のエンドポイントを入力してください";
+"uploadCustomInvalidFileField" = "ファイルフィールド名に無効な文字が含まれています";
+"uploadCustomInvalidHeader" = "ヘッダーは Header: Value 形式で入力してください";
+"uploadCustomResponseURLMissing" = "レスポンスに有効な画像 URL がありません";
 "uploadErrUnexpectedResponsePrefix" = "予期しない応答";
 "missingField" = "%@ がありません";
 
@@ -540,6 +557,7 @@
 "copyImageTextNoText" = "テキストが見つかりません";
 "screenshotTranslationHeader" = "翻訳";
 "screenshotTranslationLanguageButton" = "%@へ";
+"screenshotTranslationAutomatic" = "自動";
 "dictionaryEntryLabel" = "見出し語";
 "dictionaryPhoneticLabel" = "発音記号";
 "dictionaryPartOfSpeechLabel" = "品詞";
