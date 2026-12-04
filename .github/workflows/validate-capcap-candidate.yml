@@ -1,34 +1,20 @@
-name: Validate capcap 1.7.27 candidate
+name: Dispatch verified capcap release
 on:
   push:
     branches: [dot/validate-capcap-1.7.27]
 permissions:
   contents: read
+  actions: write
 jobs:
-  validate:
-    runs-on: macos-latest
+  dispatch:
+    runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
-        with:
-          ref: 1b2227dbc6a81399a51ef3fbb5c3e047c8e36a3d
-          persist-credentials: false
-      - name: Verify exact merge candidate
+      - name: Confirm verified main and start the existing release workflow
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_SHA: 1b2227dbc6a81399a51ef3fbb5c3e047c8e36a3d
         run: |
-          test "$(git rev-parse HEAD)" = "1b2227dbc6a81399a51ef3fbb5c3e047c8e36a3d"
-          test "$(git rev-parse HEAD^{tree})" = "9e8b2e0d159f7636711aee05e83a8854bd30c449"
-          sudo xcode-select -s /Applications/Xcode.app
-      - name: Build and run full Swift tests
-        run: |
-          swift build
-          swift test
-      - name: Validate AI Calendar and toolbar integration
-        run: |
-          test -f capcap/AICalendar/AICalendarService.swift
-          test -f capcap/AICalendar/CalendarEventService.swift
-          test -f capcap/AICalendar/AICalendarConfig.swift
-          grep -Fq 'case aiCalendar' capcap/Editor/ToolbarLayout.swift
-          grep -Fq 'case .aiCalendar' capcap/Editor/EditWindowController.swift
-          grep -Fq 'settingsTabAICalendar' capcap/Utilities/Defaults.swift
-          swift test --filter 'AICalendar|CalendarEventService|ToolbarLayoutTests'
-      - name: Build universal release binary
-        run: swift build -c release --arch arm64 --arch x86_64
+          set -euo pipefail
+          main_sha="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)"
+          test "$main_sha" = "$EXPECTED_SHA"
+          gh workflow run release-ai.yml --repo "$GITHUB_REPOSITORY" --ref main
